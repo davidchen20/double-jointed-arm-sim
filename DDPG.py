@@ -42,7 +42,7 @@ class Actor(nn.Module):
     def forward(self, x):
         return self.network(x)
 
-# To learn a q-function to evaluate future rewards
+# To learn a q-function to evaluate future rewards (every time you feed a state and action in, it gives you a state-action value)
 class Critic(nn.Module):
     def __init__(self, num_observations, action_space_dim):
         super(Critic, self).__init__()
@@ -112,59 +112,64 @@ class DDPG:
         return np.clip(action, -1, 1)
 
     def train(self):
+        # Make sure memory has enough data if it wants to train so agent isn't training off of garbage
         if len(self.memory) < 5000:
             return
-
+        
+        # Grab a sample of Transitions (memory stores Transitions)
         sample = self.memory.sample(self.batch_size)
-
+        # Create a Transition where each element becomes a tuple 
+        # Ex: Transition( (state1, state2, ...), (action1, action2, ...), (next_state1, next_state2, ...), (reward1, reward2, ...),  (done1, done2, ...))
         batch = Transition(*zip(*sample))
 
+        # Extract tuple and combine all the tensors into one tensor
         state_batch = torch.cat(batch.state)
         action_batch = torch.cat(batch.action)
         reward_batch = torch.cat(batch.reward).float()
         done_batch = torch.cat(batch.done).float()
 
-        # non_terminal_mask = torch.tensor(tuple(s is not None for s in batch.next_state), device=self.device, dtype=torch.bool)
-        # non_terminal_next_states = torch.cat([s for s in batch.next_state if s is not None])
-
+        # Make sure nothing in this block of code backprops (makes it so agent doesn't learn here)
         with torch.no_grad():
-          target_state_action_values = torch.zeros((self.batch_size, 1), device=self.device)
-          non_term_mask = torch.tensor([s is not None for s in batch.next_state],
-                                      device=self.device, dtype=torch.bool)
+            target_state_action_values = torch.zeros((self.batch_size, 1), device=self.device)
+            # Marks the states that have a valid next_state and aren't terminal
+            non_term_mask = torch.tensor([s is not None for s in batch.next_state],
+                                        device=self.device, dtype=torch.bool)
+            
+            # Check if there are any non-terminal states
+            if non_term_mask.any():
+                # Create tensor of the next_states that aren't terminal
+                non_terminal_next_states = torch.cat([s for s in batch.next_state if s is not None])
+                next_action = self.actor_target_network(non_terminal_next_states)
+                # Only evaluate non-terminal rows of the batch. If it is terminal, then it's set to 0 (that's what non_term_mask is doing)
+                target_state_action_values[non_term_mask] = self.critic_target_network(non_terminal_next_states, next_action)
 
-          if non_term_mask.any():
-              non_terminal_next_states = torch.cat([s for s in batch.next_state if s is not None])
-              next_action = self.actor_target_network(non_terminal_next_states)
-              target_state_action_values[non_term_mask] = self.critic_target_network(
-                  non_terminal_next_states, next_action
-              )
-
-          target_state_action_values = reward_batch.unsqueeze(1) + \
-              (1 - done_batch.unsqueeze(1)) * self.discont_factor * target_state_action_values
+            # Bellman Equation!
+            target_state_action_values = reward_batch.unsqueeze(1) + (1 - done_batch.unsqueeze(1)) * self.discont_factor * target_state_action_values
 
         current_state_action_values = self.critic_network(state_batch, action_batch)
 
         critic_loss = nn.MSELoss()(current_state_action_values, target_state_action_values)
-
+        # Clear old gradients
         self.critic_optimizer.zero_grad()
+        # Calculate partial derivatives and adds up gradients
         critic_loss.backward()
+        # Update the weights of critic network using gradients
         self.critic_optimizer.step()
 
+        # Put a negative so we can do gradient ascent instead of descent (we want to maximize Q, not minimize it)
         actor_loss = -self.critic_network(state_batch, self.actor_network(state_batch)).mean()
-
+        # Clear old gradients
         self.actor_optimizer.zero_grad()
+        # Calculate partial derivatives and adds up gradients
         actor_loss.backward()
+        # Update the weights of critic network using gradients
         self.actor_optimizer.step()
 
+        # For plotting
         self.critic_losses.append(critic_loss.item())
         self.actor_losses.append(actor_loss.item())
 
-        # critic_target_network_state_dict = self.critic_target_network.state_dict()
-        # critic_network_state_dict = self.critic_network.state_dict()
-
-        # actor_target_network_state_dict = self.actor_target_network.state_dict()
-        # actor_network_state_dict = self.actor_network.state_dict()
-
+        # Softly update the target networks so training is more stable
         self._soft_update(self.critic_target_network, self.critic_network, self.tau)
         self._soft_update(self.actor_target_network,  self.actor_network,  self.tau)
 
@@ -179,7 +184,7 @@ class DDPG:
       clear_output(wait=True)
       fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8,8))
 
-      # --- Plot rewards ---
+      # Rewards Graph
       rewards_t = torch.tensor(self.episode_rewards, dtype=torch.float)
       ax1.set_title("Result" if show_result else "Training...")
       ax1.set_xlabel("Episode")
@@ -193,7 +198,7 @@ class DDPG:
 
       ax1.legend()
 
-      # --- Plot losses ---
+      # Loss Graph
       ax2.set_title("Losses")
       ax2.set_xlabel("Training Step")
       ax2.set_ylabel("Loss")

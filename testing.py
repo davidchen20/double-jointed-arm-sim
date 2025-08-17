@@ -28,7 +28,6 @@ state, info = env.reset()
 
 while not done:
     frames.append(env.render())
-    # state_tensor = torch.tensor(state, dtype=torch.float32).unsqueeze(0)
     with torch.no_grad():
         action = agent.pick_action(state)
     
